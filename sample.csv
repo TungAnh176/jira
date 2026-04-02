@@ -1,0 +1,6 @@
+IssueType,ParentKey,Summary,Description,DueDate,Priority,Assignee,Labels,Environment
+Task,,Cập nhật giao diện trang chủ,Cần thay banner mới lấy từ design,2026-04-10,High,,frontend,
+Sub-task,,Thay banner góc trái,Thay nhanh mảng nhỏ,2026-04-10,Medium,,,
+Sub-task,VAI-1234,Fix lỗi khẩn cấp gán vào Task cũ,Cái này nhảy ngang vào task cũ,2026-04-10,,,,
+Bug,,Lỗi đăng nhập qua SSO,Tài khoản công ty không login được,2026-04-05,Highest,,auth,Production
+Sub-task,,Đọc log hệ thống SSO,,,,,,
