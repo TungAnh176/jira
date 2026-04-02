@@ -209,10 +209,10 @@ async function csvFlow(token) {
       type: 'input',
       name: 'fileSource',
       message: 'Enter CSV file path OR Google Sheets Public Link (Share -> Anyone with link can view):',
+      filter: input => input.trim().replace(/^['"]|['"]$/g, ''),
       validate: input => {
-        const val = input.trim();
-        if (val.startsWith('http://') || val.startsWith('https://')) return true;
-        return fs.existsSync(val) ? true : 'File does not exist or URL is invalid!';
+        if (input.startsWith('http://') || input.startsWith('https://')) return true;
+        return fs.existsSync(input) ? true : 'File does not exist or URL is invalid!';
       }
     }
   ]);
