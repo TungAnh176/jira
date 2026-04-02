@@ -5,11 +5,13 @@ const axios = require('axios');
 const inquirer = require('inquirer');
 const fs = require('fs');
 const csv = require('csv-parser');
+const ExcelJS = require('exceljs');
+const path = require('path');
 inquirer.registerPrompt('datetime', require('inquirer-datepicker-prompt'));
 
-const BASE_URL = 'https://prj.pthub.vn';
-const PROJECT_KEY = 'VAI';
-const API_ENDPOINT = '/rest/api/2/issue';
+const BASE_URL = process.env.JIRA_BASE_URL;
+const PROJECT_KEY = process.env.JIRA_PROJECT_KEY;
+const API_ENDPOINT = process.env.JIRA_API_ENDPOINT || '/rest/api/2/issue';
 
 // Helper to get local date in YYYY-MM-DD
 function getLocalYMD(d) {
@@ -247,13 +249,22 @@ async function csvFlow(token) {
 
   stream
     .pipe(csv())
-    .on('data', (data) => results.push(data))
+    .on('data', (data) => {
+      // Skip empty rows - check if at least IssueType and Summary exist
+      const hasData = data.IssueType && data.IssueType.trim() !== '' && data.Summary && data.Summary.trim() !== '';
+      if (hasData) results.push(data);
+    })
     .on('end', async () => {
-      console.log(`Found ${results.length} rows. Starting import...\n`);
+      if (results.length === 0) {
+        console.log('⚠️  Không tìm thấy dòng nào hợp lệ (cần có IssueType và Summary).');
+        return;
+      }
+      console.log(`Found ${results.length} valid rows. Starting import...\n`);
       
       let successCount = 0;
       let failCount = 0;
       let lastParentKey = null; // Track the most recently created non-subtask
+      const createdTasks = []; // Collect created tasks for summary
 
       for (let i = 0; i < results.length; i++) {
         const row = results[i];
@@ -294,11 +305,19 @@ async function csvFlow(token) {
         
         if (res.success) {
           if (isSubtask) {
-            console.log(`Row ${i+1}: ✅ Created Sub-task ${res.key} (Child of ${lastParentKey})`);
+            console.log(`Row ${i+1}: ✅ Created Sub-task ${res.key} (Child of ${data.parentKey})`);
           } else {
-            console.log(`Row ${i+1}: ✅ Created Parent Task ${res.key} - ${res.url}`);
-            lastParentKey = res.key; // Ghi nhớ Parent để tí dòng sau mà là Subtask thì chui vào đây
+            console.log(`Row ${i+1}: ✅ Created ${data.issueType} ${res.key}`);
+            lastParentKey = res.key;
           }
+          createdTasks.push({
+            stt: createdTasks.length + 1,
+            key: res.key,
+            type: isSubtask ? 'Sub-task' : data.issueType,
+            summary: data.summary,
+            url: res.url,
+            parent: isSubtask ? data.parentKey : '-'
+          });
           successCount++;
         } else {
           console.error(`Row ${i+1}: ❌ Failed`);
@@ -307,16 +326,86 @@ async function csvFlow(token) {
         }
       }
 
-      console.log(`\nImport Completed!`);
+      console.log(`\n${'='.repeat(80)}`);
+      console.log(`📋 KẾT QUẢ IMPORT`);
+      console.log(`${'='.repeat(80)}`);
       console.log(`✅ Success: ${successCount} | ❌ Failed: ${failCount}\n`);
+
+      if (createdTasks.length > 0) {
+        console.log(`STT | Key        | Type      | Summary                                    | Link`);
+        console.log(`${'─'.repeat(120)}`);
+        for (const t of createdTasks) {
+          const stt = String(t.stt).padEnd(3);
+          const key = t.key.padEnd(10);
+          const type = t.type.padEnd(9);
+          const summary = t.summary.length > 40 ? t.summary.substring(0, 37) + '...' : t.summary.padEnd(40);
+          console.log(`${stt} | ${key} | ${type} | ${summary} | ${t.url}`);
+        }
+        console.log(`${'─'.repeat(120)}\n`);
+
+        // Ask to export Excel
+        const { wantExport } = await inquirer.prompt([
+          {
+            type: 'confirm',
+            name: 'wantExport',
+            message: 'Bạn có muốn xuất kết quả ra file Excel không?',
+            default: true
+          }
+        ]);
+
+        if (wantExport) {
+          await exportToExcel(createdTasks);
+        }
+      }
     });
+}
+
+async function exportToExcel(tasks) {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Jira Import Results');
+
+  // Define columns
+  sheet.columns = [
+    { header: 'STT', key: 'stt', width: 6 },
+    { header: 'Key', key: 'key', width: 14 },
+    { header: 'Type', key: 'type', width: 12 },
+    { header: 'Summary', key: 'summary', width: 50 },
+    { header: 'Parent', key: 'parent', width: 14 },
+    { header: 'Link', key: 'url', width: 50 },
+  ];
+
+  // Style header row
+  const headerRow = sheet.getRow(1);
+  headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2E86AB' } };
+  headerRow.alignment = { vertical: 'middle', horizontal: 'center' };
+
+  // Add data rows
+  for (const t of tasks) {
+    const row = sheet.addRow(t);
+    // Make link clickable
+    const linkCell = row.getCell('url');
+    linkCell.value = { text: t.url, hyperlink: t.url };
+    linkCell.font = { color: { argb: 'FF0563C1' }, underline: true };
+  }
+
+  // Auto-filter
+  sheet.autoFilter = { from: 'A1', to: 'F1' };
+
+  // Generate filename with timestamp
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `jira-import-${timestamp}.xlsx`;
+  const filePath = path.resolve(process.cwd(), fileName);
+
+  await workbook.xlsx.writeFile(filePath);
+  console.log(`\n📁 Đã xuất file Excel: ${filePath}\n`);
 }
 
 async function main() {
   const token = process.env.JIRA_PAT;
 
-  if (!token) {
-    console.error('❌ Error: JIRA_PAT environment variable is not defined.');
+  if (!token || !BASE_URL || !PROJECT_KEY) {
+    console.error('❌ Error: Missing required environment variables. Check .env file (JIRA_PAT, JIRA_BASE_URL, JIRA_PROJECT_KEY).');
     process.exit(1);
   }
 
